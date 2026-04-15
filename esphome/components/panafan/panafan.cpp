@@ -325,7 +325,6 @@ namespace esphome
 
     void PanaFanTimer::setup()
     {
-      this->set_icon("mdi:timer-outline");
     }
 
     void PanaFanTimer::set_fan_timer(uint8_t timer)

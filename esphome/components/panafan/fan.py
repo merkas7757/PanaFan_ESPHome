@@ -80,7 +80,8 @@ async def to_code(config):
     # Fan timer text_sensor
     fantimer_default_config = { CONF_ID: config[CONF_FANTIMER_ID],
                                 CONF_NAME: "Timer",
-                                CONF_DISABLED_BY_DEFAULT: False}
+                                CONF_DISABLED_BY_DEFAULT: False,
+                                "icon": "mdi:timer-outline"}
     fantimer = cg.new_Pvariable(config[CONF_FANTIMER_ID])
     await text_sensor.register_text_sensor(fantimer, fantimer_default_config)
     await cg.register_component(fantimer, fantimer_default_config)
