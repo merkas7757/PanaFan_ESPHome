@@ -45,7 +45,7 @@ LED (MEDIUM) -->  P03
 LED (LOW)    -->  P04
 LED (6H)     -->  P05
 LED (3H)     -->  P06
-LED (1H)     -->  P06
+LED (1H)     -->  P07
 LED (SWING)* -->  P17
 IR signal                  -->  GPIO15 (D5)
 ```

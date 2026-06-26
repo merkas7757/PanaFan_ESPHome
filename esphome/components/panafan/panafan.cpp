@@ -33,12 +33,15 @@ namespace esphome
     void PanaFan::dump_config()
     {
       LOG_FAN(TAG, "PanaFan Wall Fan", this);
+      ESP_LOGCONFIG(TAG, "  I2C Address: 0x%02X", this->address_);
+      ESP_LOGCONFIG(TAG, "  Poll Interval: %d ms", this->interval_ms_);
     }
 
     bool PanaFan::decode_data(remote_base::RemoteReceiveData data, std::vector<uint8_t> &state_bytes)
     {
-      auto raw_data = data.get_raw_data();
-
+      // A frame is: header(3650/3440) + 3 bytes LSB-first, each bit = mark(900) + space(2615=1 / 850=0),
+      // then a trailing mark(900) + frame-end space(10000). This mirrors transmit_command() exactly
+      // so a transmit->receive loopback recovers the same command bytes.
       if (!data.expect_item(PANAFAN_HEADER_MARK, PANAFAN_HEADER_SPACE))
       {
         ESP_LOGV(TAG, "Invalid data - expected header");
@@ -46,40 +49,34 @@ namespace esphome
       }
 
       state_bytes.clear();
-      while (data.get_index() + 2 < raw_data.size())
+      for (uint8_t i_byte = 0; i_byte < 3; i_byte++)
       {
         uint8_t byte = 0;
-        for (uint8_t a_bit = 0; a_bit < 8; a_bit++)
+        for (uint8_t i_bit = 0; i_bit < 8; i_bit++)
         {
-          if (data.expect_item(PANAFAN_BIT_MARK, PANAFAN_FRAME_END))
+          if (!data.expect_mark(PANAFAN_BIT_MARK))
           {
-            // expect new header if there are remain data
-            if (!data.expect_item(PANAFAN_HEADER_MARK, PANAFAN_HEADER_SPACE))
-            {
-              ESP_LOGV(TAG, "Invalid data - expected header at index = %d", data.get_index());
-              return false;
-            }
+            ESP_LOGV(TAG, "Invalid bit mark %d of byte %d, index = %d", i_bit, i_byte, data.get_index());
+            return false;
           }
-
           // bit 1
-          if (data.expect_item(PANAFAN_BIT_MARK, PANAFAN_ONE_SPACE))
+          if (data.expect_space(PANAFAN_ONE_SPACE))
           {
-            byte |= 1 << a_bit;
+            byte |= 1 << i_bit;
           }
           // bit 0
-          else if (data.expect_item(PANAFAN_BIT_MARK, PANAFAN_ZERO_SPACE))
+          else if (!data.expect_space(PANAFAN_ZERO_SPACE))
           {
-            // 0 already initialized, hence do nothingg here
-          }
-          else
-          {
-            ESP_LOGV(TAG, "Invalid bit %d of byte %d, index = %d", a_bit, state_bytes.size(), data.get_index());
+            ESP_LOGV(TAG, "Invalid bit space %d of byte %d, index = %d", i_bit, i_byte, data.get_index());
             return false;
           }
         }
         state_bytes.push_back(byte);
       }
 
+      // Trailing mark + frame end is optional in a captured stream (some receivers trim it);
+      // consume it if present but don't fail the decode if it's missing.
+      data.expect_item(PANAFAN_BIT_MARK, PANAFAN_FRAME_END);
       return true;
     }
 
@@ -111,14 +108,42 @@ namespace esphome
 
     bool PanaFan::on_receive(remote_base::RemoteReceiveData data)
     {
-      // std::vector<uint8_t> state_bytes;
-      // if (!decode_data(data, state_bytes))
-      // {
-      //     ESP_LOGV(TAG, "Decode ir data failed");
-      //     return false;
-      // }
+      // Match a captured frame against the known IR_COMMANDS and, on a hit, mirror the
+      // physical-remote press into the command queue so the fan reacts to its remote the
+      // same way it reacts to HA. Previously this returned true unconditionally, swallowing
+      // every IR signal (including unrelated protocols) and doing nothing with it.
+      std::vector<uint8_t> state_bytes;
+      if (!this->decode_data(data, state_bytes))
+      {
+        ESP_LOGV(TAG, "Decode ir data failed");
+        return false;
+      }
+      if (state_bytes.size() != 3)
+      {
+        return false;
+      }
 
-      return true;
+      for (uint8_t cmd = 0; cmd < IR_COMMANDS.size(); cmd++)
+      {
+        if (state_bytes != IR_COMMANDS[cmd])
+        {
+          continue;
+        }
+        // ON/OFF always applies; the other commands only make sense while the fan is on.
+        // Either way the signal is consumed (returns true) once recognized.
+        if (cmd == PANAFAN_CMD_ONOFF || this->state)
+        {
+          this->command_queue.push_back(cmd);
+          if (!this->processing)
+          {
+            this->processing = true;
+            this->process_command();
+          }
+        }
+        ESP_LOGD(TAG, "Matched remote command %u", cmd);
+        return true;
+      }
+      return false;
     }
 
     void PanaFan::update_state()
@@ -221,20 +246,9 @@ namespace esphome
       this->update_state();
     }
 
-    void PanaFan::write_gpio(uint16_t value)
-    {
-      uint8_t data[2];
-      data[0] = ~value;
-      data[1] = ~value >> 8;
-      if (this->write(data, 2) != i2c::ERROR_OK)
-      {
-        ESP_LOGW(TAG, "I2C write error!");
-      }
-    }
-
     void PanaFan::process_command()
     {
-      if (this->command_queue.size() == 0)
+      if (this->command_queue.empty())
       {
         this->set_timeout("resume_operation",
                           50,
@@ -249,8 +263,9 @@ namespace esphome
       uint8_t cmd = this->command_queue.front();
       this->transmit_command(cmd);
       this->command_queue.pop_front();
-      if (this->command_queue.size() > 0)
+      if (!this->command_queue.empty())
       {
+        // 300 ms gap between IR frames so the fan has time to register each command.
         this->set_timeout("next_cmd",
                           300,
                           [this]()
@@ -260,7 +275,7 @@ namespace esphome
       }
       else
       {
-        this->process_command();        
+        this->process_command();
       }
     }
 
@@ -309,7 +324,7 @@ namespace esphome
         }
       }
 
-      if (this->command_queue.size() > 0)
+      if (!this->command_queue.empty())
       {
         // start processing
         this->processing = true;

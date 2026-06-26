@@ -16,8 +16,9 @@
 
 #pragma once
 
+#include <array>
 #include <deque>
-#include <map>
+#include <vector>
 
 #include "esphome/core/component.h"
 #include "esphome/components/fan/fan.h"
@@ -150,10 +151,16 @@ namespace esphome
     protected:
       bool on_receive(remote_base::RemoteReceiveData data) override;
       void control(const fan::FanCall &call) override;
+      // Exposed at protected scope (rather than private) so the host unit tests can drive
+      // the LED decode and the IR encode/decode round-trip via a test subclass; at runtime
+      // these are only called by member functions, so they are not part of the public API.
+      void update_state();
+      bool decode_data(remote_base::RemoteReceiveData data, std::vector<uint8_t> &state_bytes);
+      void transmit_command(uint8_t cmd);
 
     private:
       fan::FanTraits traits_;
-      
+
       uint32_t last_run_{0};
       FanState fan_state_;
 
@@ -163,11 +170,6 @@ namespace esphome
       PanaFanSetTimer *fan_settimer_{nullptr};
 
       Model model_{};
-
-      void write_gpio(uint16_t value);
-      void update_state();
-      bool decode_data(remote_base::RemoteReceiveData data, std::vector<uint8_t> &state_bytes);
-      void transmit_command(uint8_t cmd);
     };
 
   } // namespace panafan
